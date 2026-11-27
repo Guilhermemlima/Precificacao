@@ -25,10 +25,15 @@ drop policy if exists "loja e publica" on public.dados;
 create policy "loja e publica" on public.dados
   for select
   to anon, authenticated
-  using (colecao = 'loja' and not apagado);
+  using (colecao in ('loja', 'galeria') and not apagado);
 
 comment on policy "loja e publica" on public.dados is
-  'Leitura sem login apenas dos produtos publicados na loja. Nenhuma outra colecao e exposta.';
+  'Leitura sem login apenas dos produtos publicados na loja e da galeria de trabalhos. Nenhuma outra colecao e exposta.';
+
+-- A galeria entra aqui junto porque e a mesma permissao: ela e a lista de
+-- trabalhos feitos que a pagina de brindes mostra (veja supabase-midia.sql).
+-- Esta politica esta escrita igual nos dois arquivos de proposito, para que
+-- rodar qualquer um dos dois, em qualquer ordem, deixe a permissao certa.
 
 -- Deixa a listagem da vitrine rápida mesmo com o catálogo crescendo.
 create index if not exists dados_loja_idx
