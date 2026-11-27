@@ -3635,7 +3635,11 @@ dialog#dlgNuvem::backdrop{background:rgba(8,10,13,.55); backdrop-filter:blur(2px
           '<span style="color:var(--accent); letter-spacing:1px">' + estrelas(a.nota) + '</span>' +
           '<span class="pill">' + (a.aprovada ? 'No site' : 'Esperando você') + '</span>' +
           (a.cupom ? '<span class="pill" title="Cupom de agradecimento enviado ao cliente">' + escapa(a.cupom) + '</span>' : '') +
-          '<span class="quando">' + escapa(a.slug) + ' · ' + quando + '</span>' +
+          // A avaliação da loja usa um slug reservado. Mostrar "__loja" cru
+          // faria você parar para decifrar o que é, toda vez que aparecesse.
+          '<span class="quando">' +
+            (a.slug === '__loja' ? 'sobre a loja' : escapa(a.slug)) +
+            ' · ' + quando + '</span>' +
         '</div>' +
 
         (a.comentario ? '<div class="desc">' + escapa(a.comentario) + '</div>'
