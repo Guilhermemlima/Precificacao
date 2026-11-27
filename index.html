@@ -1491,6 +1491,37 @@ dialog#dlgNuvem::backdrop{background:rgba(8,10,13,.55); backdrop-filter:blur(2px
 
 </div>
 
+<dialog id="dlgPost">
+  <form method="dialog" class="dlg-x"><button class="btn tiny ghost" type="submit">Fechar</button></form>
+  <h2 class="dlg-t">Post pronto</h2>
+  <p class="dlg-s" id="postSub"></p>
+  <div class="dlg-passo">
+    <div class="mes-bar" style="margin-bottom:12px">
+      <select id="postFormato" style="width:auto">
+        <option value="feed">Quadrado · feed e Marketplace</option>
+        <option value="story">Vertical · story e reels</option>
+      </select>
+      <label class="sub" style="display:flex;align-items:center;gap:6px">
+        <input type="checkbox" id="postPreco" checked> mostrar o preço
+      </label>
+    </div>
+    <div id="postPreview" style="display:flex;justify-content:center">
+      <canvas id="postCanvas" style="max-width:100%;height:auto;border-radius:12px;border:1px solid var(--line)"></canvas>
+    </div>
+    <div class="f" style="margin-top:14px">
+      <label for="postLegenda">Legenda</label>
+      <textarea class="txt" id="postLegenda" rows="9" style="width:100%"></textarea>
+      <span class="sub">Edite à vontade antes de copiar. O que você escrever aqui não volta para o site.</span>
+    </div>
+  </div>
+  <div class="dlg-acts">
+    <span class="sub" id="postAviso" style="margin-right:auto"></span>
+    <button class="btn" id="postBaixar" type="button">Baixar imagem</button>
+    <button class="btn" id="postCopiarImg" type="button">Copiar imagem</button>
+    <button class="btn primary" id="postCopiarTudo" type="button">Copiar legenda</button>
+  </div>
+</dialog>
+
 <dialog id="dlgCampanha">
   <form method="dialog" class="dlg-x"><button class="btn tiny ghost" type="submit">Fechar</button></form>
   <h2 class="dlg-t">Convidar com cupom</h2>
@@ -5268,6 +5299,13 @@ dialog#dlgNuvem::backdrop{background:rgba(8,10,13,.55); backdrop-filter:blur(2px
             ? '<button class="btn tiny" data-novidade='+alvo+' type="button" ' +
               'title="Mandar o e-mail de lançamento para quem se cadastrou">Avisar a lista</button>'
             : '') +
+          // A arte e a legenda saem daqui porque é aqui que a peça tem foto,
+          // preço e endereço ao mesmo tempo. Montar isso na mão, a cada peça,
+          // é o trabalho que atrasa a divulgação.
+          (!p.link && p.pub
+            ? '<button class="btn tiny" data-post='+alvo+' type="button" ' +
+              'title="Gerar a imagem e a legenda para publicar">Gerar post</button>'
+            : '') +
           '<button class="btn tiny ghost" data-rmprod='+alvo+' type="button">Excluir</button>' +
         '</div>';
 
@@ -5621,9 +5659,15 @@ dialog#dlgNuvem::backdrop{background:rgba(8,10,13,.55); backdrop-filter:blur(2px
       return;
     }
 
-    var el = e.target.closest('[data-capa],[data-foto],[data-addprod],[data-rmcat],[data-rmprod],[data-addvar],[data-rmvar],[data-sobe],[data-desce],[data-sobep],[data-descep],[data-gera],[data-novidade]');
+    var el = e.target.closest('[data-capa],[data-foto],[data-addprod],[data-rmcat],[data-rmprod],[data-addvar],[data-rmvar],[data-sobe],[data-desce],[data-sobep],[data-descep],[data-gera],[data-novidade],[data-post]');
     if(!el) return;
     var d = el.dataset, cats = catalogo(), ix;
+
+    if(d.post !== undefined){
+      var ixPost = d.post.split('.');
+      abrePost(+ixPost[0], +ixPost[1]);
+      return;
+    }
 
     if(d.novidade !== undefined){
       ix = d.novidade.split('.');
@@ -5860,6 +5904,259 @@ dialog#dlgNuvem::backdrop{background:rgba(8,10,13,.55); backdrop-filter:blur(2px
   $('btnAtualizaClientes').addEventListener('click', function(){
     $('clientesHint').textContent = 'atualizando…';
     buscaClientes().then(renderClientes);
+  });
+
+  /* ---------- post pronto para publicar ----------
+     O trabalho chato de divulgar não é apertar "publicar": é montar a arte e
+     escrever a legenda, peça por peça, toda vez. Isso aqui faz as duas coisas
+     com o que a peça já tem — foto, nome, preço e endereço na loja.
+
+     A arte é desenhada por template, e não gerada por IA, de propósito: IA
+     erra texto, erra número e entorta logo. Num card cujo conteúdo principal
+     é um preço, errar o preço é o único erro que não dá para aceitar — e o
+     mesmo molde toda vez é o que faz a página virar uma marca reconhecível.
+
+     Não publica em lugar nenhum sozinho. Grupos do Facebook e Marketplace não
+     têm API para isso (a Meta removeu a de grupos em abril de 2024, e a de
+     Marketplace nunca existiu para vendedor individual); o que promete isso
+     hoje entra na sua conta fingindo ser você, e o preço do erro é a conta. */
+
+  var POST_TAMANHOS = {
+    feed:  { w: 1080, h: 1080 },
+    story: { w: 1080, h: 1920 }
+  };
+
+  var postAtual = null;   // { prod, rs, pr, foto, cat }
+
+  function avisoPost(txt, some){
+    var el = $('postAviso');
+    if(!el) return;
+    el.textContent = txt || '';
+    if(some) setTimeout(function(){ if(el.textContent === txt) el.textContent = ''; }, 2600);
+  }
+
+  /* Quebra o texto no espaço disponível, devolvendo as linhas. */
+  function quebra(ctx, texto, largura, maxLinhas){
+    var palavras = String(texto || '').split(/\s+/).filter(Boolean);
+    var linhas = [], atual = '';
+
+    palavras.forEach(function(p){
+      var tenta = atual ? atual + ' ' + p : p;
+      if(ctx.measureText(tenta).width <= largura || !atual) atual = tenta;
+      else { linhas.push(atual); atual = p; }
+    });
+    if(atual) linhas.push(atual);
+
+    if(maxLinhas && linhas.length > maxLinhas){
+      linhas = linhas.slice(0, maxLinhas);
+      var ultima = linhas[maxLinhas - 1];
+      while(ultima.length > 4 && ctx.measureText(ultima + '…').width > largura){
+        ultima = ultima.slice(0, -1);
+      }
+      linhas[maxLinhas - 1] = ultima.replace(/[\s,.;-]+$/, '') + '…';
+    }
+    return linhas;
+  }
+
+  /* Desenha a imagem cobrindo o quadro, sem distorcer: corta o excesso. */
+  function cobre(ctx, img, x, y, w, h){
+    var escala = Math.max(w / img.width, h / img.height);
+    var lw = img.width * escala, lh = img.height * escala;
+    ctx.drawImage(img, x + (w - lw) / 2, y + (h - lh) / 2, lw, lh);
+  }
+
+  function desenhaPost(){
+    if(!postAtual) return Promise.resolve();
+
+    var formato = $('postFormato').value;
+    var tam = POST_TAMANHOS[formato] || POST_TAMANHOS.feed;
+    var cv = $('postCanvas');
+    cv.width = tam.w;
+    cv.height = tam.h;
+    // Mostra num tamanho que cabe no diálogo, sem perder resolução no arquivo.
+    cv.style.width = (formato === 'story' ? 230 : 330) + 'px';
+
+    var ctx = cv.getContext('2d');
+    var p = postAtual;
+
+    // Fundo na cor da marca, para a peça não flutuar no branco.
+    ctx.fillStyle = '#0a1424';
+    ctx.fillRect(0, 0, tam.w, tam.h);
+
+    var desenhaResto = function(){
+      // Véu de baixo para cima: é o que deixa o texto legível sobre a foto,
+      // qualquer que seja a foto.
+      var veu = ctx.createLinearGradient(0, tam.h * 0.42, 0, tam.h);
+      veu.addColorStop(0, 'rgba(10,20,36,0)');
+      veu.addColorStop(0.55, 'rgba(10,20,36,0.82)');
+      veu.addColorStop(1, 'rgba(10,20,36,0.97)');
+      ctx.fillStyle = veu;
+      ctx.fillRect(0, tam.h * 0.42, tam.w, tam.h * 0.58);
+
+      var margem = Math.round(tam.w * 0.075);
+      var base = tam.h - margem;
+
+      // Endereço do site, no rodapé.
+      ctx.textAlign = 'left';
+      ctx.font = '500 ' + Math.round(tam.w * 0.028) + 'px Inter, Arial, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.62)';
+      ctx.fillText('3dmoldarte.com.br', margem, base);
+      base -= Math.round(tam.w * 0.062);
+
+      // Preço, quando ligado.
+      if($('postPreco').checked && p.precoTexto){
+        ctx.font = '800 ' + Math.round(tam.w * 0.082) + 'px Inter, Arial, sans-serif';
+        ctx.fillStyle = '#38d8f5';
+        ctx.fillText(p.precoTexto, margem, base);
+        base -= Math.round(tam.w * 0.085);
+      }
+
+      // Nome da peça, em até duas linhas.
+      var tamNome = Math.round(tam.w * 0.062);
+      ctx.font = '700 ' + tamNome + 'px Inter, Arial, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      var linhas = quebra(ctx, p.nome, tam.w - margem * 2, 2);
+      for(var i = linhas.length - 1; i >= 0; i--){
+        ctx.fillText(linhas[i], margem, base);
+        base -= tamNome * 1.18;
+      }
+
+      // Selo da marca, no alto.
+      ctx.font = '800 ' + Math.round(tam.w * 0.03) + 'px Inter, Arial, sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.9)';
+      ctx.letterSpacing = '3px';
+      ctx.fillText('MOLDARTE', margem, margem + Math.round(tam.w * 0.028));
+      var larg = ctx.measureText('MOLDARTE ').width;
+      ctx.fillStyle = '#38d8f5';
+      ctx.fillText('3D', margem + larg, margem + Math.round(tam.w * 0.028));
+      ctx.letterSpacing = '0px';
+    };
+
+    if(!p.foto){
+      desenhaResto();
+      return Promise.resolve();
+    }
+
+    return new Promise(function(resolve){
+      var img = new Image();
+      // A foto pode vir do balde da loja, noutro domínio: sem isto o canvas
+      // fica "sujo" e o navegador proíbe exportar a imagem.
+      img.crossOrigin = 'anonymous';
+      img.onload = function(){
+        // No story a foto ocupa a metade de cima; no quadrado, tudo.
+        if(formato === 'story') cobre(ctx, img, 0, 0, tam.w, Math.round(tam.h * 0.68));
+        else cobre(ctx, img, 0, 0, tam.w, tam.h);
+        desenhaResto();
+        resolve();
+      };
+      img.onerror = function(){
+        // Sem a foto o post ainda sai, só que sem ela — melhor que não sair.
+        avisoPost('Não consegui carregar a foto; o post saiu sem ela.');
+        desenhaResto();
+        resolve();
+      };
+      img.src = p.foto;
+    });
+  }
+
+  function legendaDoPost(p){
+    var q = String.fromCharCode(10);
+    var linhas = [];
+
+    linhas.push(p.nome);
+    if(p.descricao) linhas.push('', p.descricao);
+
+    linhas.push('');
+    if(p.precoTexto) linhas.push(p.precoTexto);
+    linhas.push('Peça feita sob encomenda, impressa uma a uma.');
+    linhas.push('Pedido pelo site: 3dmoldarte.com.br/produto/' + p.slug);
+    // O WhatsApp sai do mesmo campo do orçamento, que você já preenche.
+    // Vazio, a linha simplesmente não entra — melhor que um número errado.
+    var fone = (texto('orcFone') || '').trim();
+    if(fone) linhas.push('Ou chama no WhatsApp ' + fone + '.');
+
+    // Etiquetas: as da loja, as da peça e a cidade. Sem encher de etiqueta
+    // genérica, que não traz ninguém e deixa a legenda com cara de spam.
+    var tags = ['impressao3d', 'moldarte3d', 'guarapuava', 'impressao3dguarapuava'];
+    [p.categoria, p.universo, p.estilo].forEach(function(t){
+      var limpa = slugifica(t).replace(/-/g, '');
+      if(limpa && tags.indexOf(limpa) < 0) tags.push(limpa);
+    });
+
+    linhas.push('', tags.map(function(t){ return '#' + t; }).join(' '));
+    return linhas.join(q);
+  }
+
+  function abrePost(ci, pi){
+    var cats = catalogo();
+    var cat = cats[ci];
+    var prod = cat && (cat.produtos || [])[pi];
+    if(!prod) return;
+
+    var rs = resolve(cats, prod);
+    var pr = precoDe(rs.d);
+    var foto = img(rs.chave);
+
+    // A foto publicada na loja é a melhor fonte: é a mesma que o cliente vê,
+    // e já está no tamanho certo. A local entra quando ainda não subiu.
+    var naLoja = vitrine().filter(function(v){ return v.slug === prod.slug; })[0];
+    if(!foto && naLoja && naLoja.foto) foto = naLoja.foto;
+
+    postAtual = {
+      nome: (rs.d.nome || 'Peça').trim(),
+      descricao: (rs.d.desc || '').trim().slice(0, 180),
+      precoTexto: pr && pr.txt ? pr.txt : '',
+      slug: prod.slug || slugifica(rs.d.nome),
+      categoria: (cat.nome || '').trim(),
+      universo: (rs.d.universo || '').trim(),
+      estilo: (rs.d.estilo || '').trim(),
+      foto: foto
+    };
+
+    $('postSub').textContent = postAtual.nome + (postAtual.precoTexto ? ' · ' + postAtual.precoTexto : '') +
+      (postAtual.foto ? '' : ' · sem foto cadastrada');
+    $('postLegenda').value = legendaDoPost(postAtual);
+    avisoPost('');
+
+    $('dlgPost').showModal();
+    desenhaPost();
+  }
+
+  $('postFormato').addEventListener('change', desenhaPost);
+  $('postPreco').addEventListener('change', desenhaPost);
+
+  $('postBaixar').addEventListener('click', function(){
+    if(!postAtual) return;
+    $('postCanvas').toBlob(function(blob){
+      if(!blob){ avisoPost('Não consegui gerar o arquivo.'); return; }
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (postAtual.slug || 'post') + '-' + $('postFormato').value + '.png';
+      a.click();
+      setTimeout(function(){ URL.revokeObjectURL(a.href); }, 4000);
+      avisoPost('Imagem baixada.', true);
+    }, 'image/png');
+  });
+
+  $('postCopiarImg').addEventListener('click', function(){
+    if(!postAtual) return;
+    $('postCanvas').toBlob(function(blob){
+      if(!blob) return avisoPost('Não consegui gerar a imagem.');
+      try{
+        // Colar direto no Instagram do computador poupa o passo do arquivo.
+        navigator.clipboard.write([new ClipboardItem({'image/png': blob})])
+          .then(function(){ avisoPost('Imagem copiada.', true); })
+          .catch(function(){ avisoPost('Este navegador não deixa copiar imagem; use Baixar.'); });
+      }catch(e){
+        avisoPost('Este navegador não deixa copiar imagem; use Baixar.');
+      }
+    }, 'image/png');
+  });
+
+  $('postCopiarTudo').addEventListener('click', function(){
+    copiaTexto($('postLegenda').value).then(function(copiou){
+      avisoPost(copiou ? 'Legenda copiada.' : 'Copie o texto pela caixa acima.', copiou);
+    });
   });
 
   /* ---------- convite com cupom para a lista ----------
